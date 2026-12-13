@@ -387,6 +387,10 @@ body.boss #pB .th b{color:#d2b0ff}
 <style>
 #setModal label{display:flex;gap:8px;align-items:center;margin:6px 0;font-size:16px}
 #setModal input[type=checkbox],#setModal input[type=radio]{width:22px;height:22px;accent-color:#d8b36a}
+.mtab{display:flex!important;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:10px 0 2px}
+.mtab span{font-weight:700;margin-right:4px}
+.mtab label{display:inline-flex!important;align-items:center;gap:4px;margin:0!important;width:auto!important}
+.mtab.off{display:none!important}
 #setModal input[type=range]{padding:0;accent-color:#d8b36a}
 #setModal fieldset{border:1px solid #8a6a3a;border-radius:8px;margin:10px 0;padding:8px 12px}
 #setModal legend{color:var(--gold);font-weight:700;padding:0 4px}
@@ -427,7 +431,8 @@ body.boss #pB .th b{color:#d2b0ff}
       <label><input type="checkbox" id="kColor"> 顏色／圖形配對</label>
       <label><input type="checkbox" id="kText"> 自訂題庫（老師自己打）</label>
     </div>
-    <label>快算範圍 <select id="mRange" style="width:auto"><option value="mul">九九乘法</option><option value="add20">20 以內加減</option><option value="add100">100 以內加減</option></select></label>
+    <label>快算範圍 <select id="mRange" style="width:auto"><option value="mul">九九乘法</option><option value="div">九九除法（81 以內）</option><option value="muldiv">乘除混合</option><option value="add10">10 以內加減</option><option value="add20">20 以內加減</option><option value="add100">100 以內加減</option></select></label>
+    <div id="mTabRow" class="mtab"><span>考哪幾段</span><label><input type="checkbox" value="1">1</label><label><input type="checkbox" value="2">2</label><label><input type="checkbox" value="3">3</label><label><input type="checkbox" value="4">4</label><label><input type="checkbox" value="5">5</label><label><input type="checkbox" value="6">6</label><label><input type="checkbox" value="7">7</label><label><input type="checkbox" value="8">8</label><label><input type="checkbox" value="9">9</label><button type="button" class="btn dark sm" id="mTabAll">全選</button></div>
   </fieldset>
   <fieldset><legend>自訂題庫：英文單字、國語、社會都可以</legend>
     <p class="hint">一行一題。英文單字直接打「apple 蘋果」就好；其他題目用「題目=答案」；想自己給錯的選項用「題目|正解|錯1|錯2|錯3」。錯的選項沒給時，會從其他題的答案挑。</p>
@@ -888,11 +893,23 @@ async function loadFirebase(cfg){
   }
   const name='p'+Object.keys(FBS).length;
   const app=firebase.initializeApp(cfg,name);
-  const db=app.database(); let off=0;
-  db.ref('.info/serverTimeOffset').on('value',s=>{off=s.val()||0});
-  FBS[key]={db,now:()=>Date.now()+off};
-  return FBS[key];
+  const db=app.database();const F={db,off:0,measured:false};F.now=()=>Date.now()+F.off;
+  db.ref('.info/serverTimeOffset').on('value',s=>{if(!F.measured)F.off=s.val()||0});
+  FBS[key]=F;
+  return F;
 }
+/* 對時：跟 Firebase 伺服器來回 5 次，取網路最快那次算時間差（跳繩、拔河都要靠它才判得準） */
+async function clockSync(F,ref){
+  if(!F||!ref||F.syncing)return;F.syncing=true;
+  try{let best=null;
+    for(let i=0;i<5;i++){const t0=Date.now();await withTimeout(ref.set(firebase.database.ServerValue.TIMESTAMP),3000);const t1=Date.now();
+      const sv=(await withTimeout(ref.get(),3000)).val();if(typeof sv!=='number')continue;const rtt=t1-t0;
+      if(!best||rtt<best.rtt)best={rtt,off:sv-(t0+t1)/2}}
+    if(best){F.off=best.off;F.measured=true;F.rtt=best.rtt}
+    ref.remove().catch(()=>{});
+  }catch(e){}finally{F.syncing=false}
+}
+function keepClock(F,ref){clockSync(F,ref);if(F.clockTimer)clearInterval(F.clockTimer);F.clockTimer=setInterval(()=>clockSync(F,ref),30000)}
 const withTimeout=(p,ms)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')),ms))]);
 async function projectLoad(cfg){ // 估計這個專案目前有幾台裝置在線上
   const {db,now}=await loadFirebase(cfg);
@@ -924,11 +941,12 @@ async function newRoomCode(db,idx){
   return mk();
 }
 async function fireHost(cfg,idx){
-  const {db,now}=await loadFirebase(cfg);
+  const F=await loadFirebase(cfg),{db,now}=F;
   await sweepOld(db,now);
   const code=await newRoomCode(db,idx);
   const r=db.ref('rooms/'+code);
   await r.set({meta:{t:now()}});
+  keepClock(F,r.child('clk/host'));
   const aRef={},wRef={},last={state:null,beatA:null,beatB:null};
   // 老師的頁面關掉或斷線 → 整個房間刪除；網路短暫斷線重連時，把房間資料補回來
   r.onDisconnect().remove();
@@ -952,8 +970,9 @@ async function fireHost(cfg,idx){
     clearAnswers(){r.child('ans').remove()}};
 }
 async function fireClient(cfg,code){
-  const {db,now}=await withTimeout(loadFirebase(cfg),8000); const r=db.ref('rooms/'+code);
+  const F=await withTimeout(loadFirebase(cfg),8000),{db,now}=F; const r=db.ref('rooms/'+code);
   const s=await r.child('meta').get(); if(!s.exists()) throw new Error('找不到這個房號');
+  keepClock(F,r.child('clk/s'+Math.random().toString(36).slice(2,9)));
   return {now,
     join(pid,name,team,ch){const p=r.child('players/'+pid);const put=()=>{p.set({name,team,ch:ch|0,t:now()});p.onDisconnect().remove()};put();
       // 自己的名字被刪掉（老師端短暫斷線）時，若房間還在就重新報到
@@ -1036,9 +1055,13 @@ const GEN={
   arrow(){const a=rnd(4);return {k:'arrow',p:ARROWS[a],o:ARROWS,a}},
   math(){
     const r=S.range;let p,ans;
-    if(r==='mul'){const a=2+rnd(8),b=2+rnd(8);p=`${a} × ${b}`;ans=a*b}
-    else{const M=r==='add20'?20:100;if(rnd(2)){const a=rnd(M-1)+1,b=rnd(M-a)+1;p=`${a} + ${b}`;ans=a+b}else{const a=rnd(M)+1,b=rnd(a)+1;p=`${a} − ${b}`;ans=a-b}}
-    const set=new Set([ans]);let g=0;while(set.size<4&&g++<50){const d=ans+(rnd(2)?1:-1)*(1+rnd(r==='mul'?9:5));if(d>=0)set.add(d)}
+    const tabs=(S.mtab&&S.mtab.length?S.mtab:[2,3,4,5,6,7,8,9]).map(Number),pick=a=>a[rnd(a.length)];
+    const op=r==='muldiv'?(rnd(2)?'mul':'div'):r;let near=[];
+    if(op==='mul'){const a=pick(tabs),b=1+rnd(9);p=`${a} × ${b}`;ans=a*b;near=[a*(b+1),a*(b-1),(a+1)*b,(a-1)*b,ans+1,ans-1,ans+10,ans-10]}
+    else if(op==='div'){const d=pick(tabs),q=1+rnd(9);p=`${d*q} ÷ ${d}`;ans=q;near=[q+1,q-1,q+2,q-2,q+3,d]}
+    else{const M=r==='add10'?10:r==='add20'?20:100;if(rnd(2)){const a=rnd(M-1)+1,b=rnd(M-a)+1;p=`${a} + ${b}`;ans=a+b}else{const a=rnd(M)+1,b=rnd(a)+1;p=`${a} − ${b}`;ans=a-b}}
+    const set=new Set([ans]);shuffle(near.filter(v=>v>0&&v!==ans)).forEach(v=>{if(set.size<4)set.add(v)});
+    let g=0;while(set.size<4&&g++<60){const d=ans+(rnd(2)?1:-1)*(1+rnd(op==='mul'?9:op==='div'?3:5));if(d>=(op==='div'?1:0))set.add(d)}
     const o=shuffle([...set]).map(String);return {k:'math',p,o,a:o.indexOf(String(ans))};
   },
   color(){
@@ -1058,7 +1081,7 @@ const GEN={
 };
 
 /* ================= 設定 ================= */
-const S=Object.assign({kinds:['arrow','math'],range:'mul',bank:'',mode:'same',win:500,tempoA:650,tempoB:550,secs:90,speedup:true,sound:true,music:true,game:'pvp',rmode:'solo',rdist:'mid',rgroups:4,bdist:'mid',bspd:'std',wdist:'mid',wspd:'std',wq:'1',qdir:'fwd',tts:true,rqm:'each',jword:'0',jin:'pad',jspd:'std',jwin:.35,jtol:.75,math3:false,jthr:65},LS.get('tow.set',{}));
+const S=Object.assign({kinds:['arrow','math'],range:'mul',mtab:[2,3,4,5,6,7,8,9],bank:'',mode:'same',win:500,tempoA:650,tempoB:550,secs:90,speedup:true,sound:true,music:true,game:'pvp',rmode:'solo',rdist:'mid',rgroups:4,bdist:'mid',bspd:'std',wdist:'mid',wspd:'std',wq:'1',qdir:'fwd',tts:true,rqm:'each',jword:'0',jin:'pad',jspd:'std',jwin:.35,jtol:.75,math3:false,jthr:65},LS.get('tow.set',{}));
 const saveS=()=>LS.set('tow.set',S);
 
 /* ================= 首頁 ================= */
@@ -1206,6 +1229,8 @@ function nextBeat(tm){
     X.ans[id]={c,t:Math.round(t)};
   }
 }
+/* 網路延遲寬限：連 Firebase 時，學生的答案可能晚 0.1～0.4 秒才到，判定前多等一下 */
+const netLag=()=>NET&&NET.kind==='fb'?400:0;
 function evaluate(tm){
   const X=G.T[tm],b=X.beat;const ids=X.roster,size=ids.length,hits=[],per={};
   for(const id of ids){const a=X.ans[id],q=b.q||b.qs[id];let s='miss';
@@ -1306,13 +1331,15 @@ function bankName(txt){const b=BANKS.find(x=>x.text.trim()===String(txt||'').tri
 function qLibFill(){const cur=bankName($('#bank').value);
   $('#qLib').innerHTML=`<option value="">${BANKS.length?'— 選一份已存的題庫 —':'（還沒有存任何題庫）'}</option>`+BANKS.map((b,i)=>`<option value="${i}"${b.name===cur?' selected':''}>${esc(b.name)}（${parseBank(b.text).length} 題）</option>`).join('');
   $('#qDel').disabled=!cur;if(cur&&!$('#qName').value)$('#qName').value=cur}
-function qSummary(){const n=parseBank(S.bank).length,bn=bankName(S.bank),nm={arrow:'方向鍵',math:'快算',color:'顏色圖形',text:bn?`${bn} ${n} 題`:`自訂 ${n} 題`};return '題目：'+S.kinds.map(k=>nm[k]).join('＋')}
+function mTabShow(){const v=$('#mRange').value;$('#mTabRow').classList.toggle('off',!['mul','div','muldiv'].includes(v))}
+function mathLabel(){const nm={mul:'九九乘法',div:'九九除法',muldiv:'乘除混合',add10:'10 以內加減',add20:'20 以內加減',add100:'100 以內加減'}[S.range]||'快算';if(!['mul','div','muldiv'].includes(S.range))return nm;const t=(S.mtab||[]).slice().sort((a,b)=>a-b);const all=t.length===9,run=t.length>1&&t[t.length-1]-t[0]===t.length-1;return nm+(all?'':`（${run?t[0]+'～'+t[t.length-1]:t.join('、')} 段）`)}
+function qSummary(){const n=parseBank(S.bank).length,bn=bankName(S.bank),nm={arrow:'方向鍵',math:mathLabel(),color:'顏色圖形',text:bn?`${bn} ${n} 題`:`自訂 ${n} 題`};return '題目：'+S.kinds.map(k=>nm[k]).join('＋')}
 function qPrev(){const b=parseBank($('#bank').value);$('#qCnt').textContent=b.length?`讀到 ${b.length} 題`:'';
   $('#qPrev').innerHTML=b.slice(0,24).map(x=>`<span>${esc(x.q)} → ${esc(x.a)}</span>`).join('')+(b.length>24?'<span>…</span>':'');
   if(b.length>=2&&!$('#kText').dataset.touched)$('#kText').checked=true}
 function openQ(){
   $('#kArrow').checked=S.kinds.includes('arrow');$('#kMath').checked=S.kinds.includes('math');$('#kColor').checked=S.kinds.includes('color');$('#kText').checked=S.kinds.includes('text');delete $('#kText').dataset.touched;
-  $('#mRange').value=S.range;$('#bank').value=S.bank;$('#qName').value=bankName(S.bank);$('#qDir').value=S.qdir||'fwd';$('#qTts').checked=S.tts!==false;qPrev();qLibFill();
+  $('#mRange').value=S.range;document.querySelectorAll('#mTabRow input').forEach(c=>c.checked=(S.mtab||[]).includes(+c.value));mTabShow();$('#bank').value=S.bank;$('#qName').value=bankName(S.bank);$('#qDir').value=S.qdir||'fwd';$('#qTts').checked=S.tts!==false;qPrev();qLibFill();
   $('#setModal').classList.remove('on');$('#qModal').classList.add('on');
 }
 $('#bank').addEventListener('input',()=>{qPrev();qLibFill()});$('#kText').addEventListener('change',()=>$('#kText').dataset.touched=1);
@@ -1340,7 +1367,7 @@ $('#qClr').onclick=()=>{$('#bank').value='';$('#qName').value='';qPrev();qLibFil
 $('#setQ').onclick=openQ;$('#xQ').onclick=()=>$('#qModal').classList.remove('on');
 $('#qOk').onclick=()=>{
   const k=[];if($('#kArrow').checked)k.push('arrow');if($('#kMath').checked)k.push('math');if($('#kColor').checked)k.push('color');if($('#kText').checked)k.push('text');
-  S.kinds=k.length?k:['arrow'];S.range=$('#mRange').value;S.bank=$('#bank').value;S.qdir=$('#qDir').value;S.tts=$('#qTts').checked;
+  S.kinds=k.length?k:['arrow'];S.range=$('#mRange').value;{const t=[...document.querySelectorAll('#mTabRow input:checked')].map(c=>+c.value);S.mtab=t.length?t:[2,3,4,5,6,7,8,9]}S.bank=$('#bank').value;S.qdir=$('#qDir').value;S.tts=$('#qTts').checked;
   if(S.kinds.includes('text')&&parseBank(S.bank).length<2) toast('自訂題庫至少要 2 題，暫時用其他題型代替');
   saveS();$('#qModal').classList.remove('on');if(typeof applyGame==='function')applyGame();
   if(S.tts&&window.speechSynthesis){try{speechSynthesis.getVoices()}catch(e){}}
@@ -1415,6 +1442,8 @@ $('#rShuf').onclick=()=>{if(G.phase==='play')return toast('比賽中不能改');
 function lobbyCount(){if(isSwan()){swanPair(false);$('#lCnt').textContent=`兩人一艘，共 ${SW.P.length} 艘天鵝船：`+SW.P.map(p=>`${p.n} ${p.names.join('＋')}`).join('・');return}if(isBoat())$('#lCnt').textContent=`分成 ${RUN.G.length} 艘龍舟：`+RUN.G.map(g=>`${g.n} ${g.order.length} 人`).join('・');else if(isRun()&&S.rmode==='relay')$('#lCnt').textContent=`接力分 ${RUN.G.length} 組：`+RUN.G.map(g=>`${g.n} ${g.order.length} 人`).join('・')}
 [['#jIn','jin',v=>v],['#jWd','jword',v=>v],['#jSpd','jspd',v=>v],['#jWin','jwin',v=>+v],['#jTol','jtol',v=>+v]].forEach(([sel,key,f])=>document.querySelectorAll(sel+' button').forEach(b=>b.onclick=()=>{if(G.phase==='play')return toast('比賽中不能改');S[key]=f(b.dataset.v);saveS();applyGame()}));
 $('#jM3').onchange=e=>{S.math3=e.target.checked;saveS()};
+$('#mRange').onchange=mTabShow;
+$('#mTabAll').onclick=()=>{const cs=[...document.querySelectorAll('#mTabRow input')],all=cs.every(c=>c.checked);cs.forEach(c=>c.checked=!all);$('#mTabAll').textContent=all?'全選':'全不選'};
 $('#jmT').oninput=e=>{S.jthr=+e.target.value;saveS();$('#jmTV').textContent=S.jthr+'%';$('#jmThr').style.left=S.jthr+'%'};
 $('#jmBtn').onclick=()=>startMic();$('#jmClap').onclick=()=>fakeClap();
 
@@ -1493,7 +1522,7 @@ function hudTick(){
       if(G.paused&&t>=b.end)txt='暫停';
       const stage=t<b.t0?0:t<b.t0+b.T?1:t<b.t0+2*b.T?2:t<b.goAt?3:t<b.end?4:5;
       if(stage!==X.stage){X.stage=stage;const f=tm==='A'?1:1.26;if(stage>=1&&stage<=3)beep((stage===3?560:460)*f,.08,'square',.07);if(stage===4)beep(820*f,.25,'square',.1)}
-      if(stage===5&&!X.evaluated&&t>b.end+250){X.evaluated=true;evaluate(tm)}
+      if(stage===5&&!X.evaluated&&t>b.end+250&&(t>b.end+250+netLag()||X.roster.every(id=>X.ans[id]))){X.evaluated=true;evaluate(tm)}
     }
     setTxt(cd,txt);cd.classList.toggle('go',go);cd.classList.toggle('sc',sc);
     let q='';
@@ -1767,7 +1796,7 @@ function sendJumpBeat(){
   J.plan.forEach(r=>{if(!r.watch){r.watch=true;watchJumpAns(r.n)}});
 }
 function watchJumpAns(n){
-  const cb=(pid,a)=>{if(!a)return;const box=J.ans[n]||(J.ans[n]={});if(box[pid]!=null)return;box[pid]=+a.t||0;kidJump(pid)};
+  const cb=(pid,a)=>{if(!a)return;const box=J.ans[n]||(J.ans[n]={});if(box[pid]!=null)return;box[pid]=+a.t||0;kidJump(pid,+a.t||0)};
   NET.watchAns('A',n,cb);NET.watchAns('B',n,cb);
 }
 function startJump(){
@@ -1793,7 +1822,10 @@ function jumpPhi(t){
   if(t<r.tB){if(r.fake){if(t<r.t0+600)return{phi:.02*(t-r.t0)/600,r};return{phi:.02+.48*(t-r.t0-600)/(r.h1-600),r}}return{phi:.5*(t-r.t0)/r.h1,r}}
   return{phi:.5+.5*Math.min(1,(t-r.tB)/r.h2),r};
 }
-function kidJump(id){const s=sprites[id];if(!s||s.trip||s.jy>0.02)return;s.jv=6.6;beep(620,.06,'sine',.05)}
+function kidJump(id,at){const s=sprites[id];if(!s||s.trip||s.jy>0.02)return;
+  // 訊號晚到多少，就直接從那一刻的高度開始跳，空中弧線才會對準學生真正按下的時間
+  const lag=at?clamp((NET.now()-at)/1000,0,.6):0;if(lag>=.48)return;
+  s.jv=6.6-26*lag;s.jy=Math.max(.001,6.6*lag-13*lag*lag);beep(620,.06,'sine',.05)}
 function micClap(){
   if(!isJump()||S.jin!=='mic')return;const t=NET.now();
   if(J.state==='play'||J.state==='count'){J.micT.push(t);for(const id in sprites)kidJump(id)}
@@ -1858,9 +1890,9 @@ function jumpTick(){
     if(r&&!r.hit&&t>=r.tB){r.hit=true;if(!r.blue)beep(110,.12,'sine',.25);
       if(r.count){jbanner(r.count>1?String(r.count-1):'開始！',r.count>1?'':'繩子落地就跳');if(r.count===1){J.state='play';J.lastCut=r.tB+S.jwin*500+250}}}
     // 判定
-    [...J.pend,...J.plan].forEach(r=>{if(r.ord&&!r.done&&t>=r.tB+S.jwin*500+300&&J.state==='play'){r.done=true;evalRev(r)}});J.pend=J.pend.filter(r=>!r.done);
+    [...J.pend,...J.plan].forEach(r=>{if(r.ord&&!r.done&&t>=r.tB+S.jwin*500+300+netLag()&&J.state==='play'){r.done=true;evalRev(r)}});J.pend=J.pend.filter(r=>!r.done);
     // 電腦隊員按下
-    J.bq=J.bq.filter(q=>{if(t<q.t)return true;const box=J.ans[q.n]||(J.ans[q.n]={});if(box[q.id]==null){box[q.id]=q.t;kidJump(q.id)}return false});
+    J.bq=J.bq.filter(q=>{if(t<q.t)return true;const box=J.ans[q.n]||(J.ans[q.n]={});if(box[q.id]==null){box[q.id]=q.t;kidJump(q.id,q.t)}return false});
   }
 }
 function jumpScene(dt,now){
@@ -2030,7 +2062,7 @@ const runActive=gi=>{const g=RUN.G[gi];return g&&g.order.length?g.order[Math.min
 const runColor=id=>isRun()&&relayMode()&&RUN.gof[id]!=null&&GROUPS[RUN.gof[id]]?GROUPS[RUN.gof[id]].c:null;
 /* ---------- 開始 ---------- */
 const newRunner=()=>({p:0,v:0,boost:0,stun:0,combo:0,ok:0,ng:0,fin:0,next:0,flash:''});
-function runSettings(){return{kinds:S.kinds,range:S.range,bank:S.bank}}
+function runSettings(){return{kinds:S.kinds,range:S.range,mtab:S.mtab,bank:S.bank}}
 function startRun(){
   RUN.mode=S.rmode||'solo';const d=RDIST[S.rdist]||RDIST.mid;
   const t=NET.now();Object.assign(RUN,{qm:S.rqm==='same'?'same':'each',sq:null,sqn:0,sqDone:{},sqOk:[],state:'count',startAt:t+3600,D:d.solo,L:d.leg,rs:{},fin:[],gfin:[],lastT:t,lastPush:0,endAt:0,seq:{}});
@@ -2314,7 +2346,7 @@ function boatTick(t){
   BOAT.bq=BOAT.bq.filter(q=>{if(t<q.t)return true;const box=BOAT.ans[q.n];if(box&&!box[q.id]){box[q.id]={c:q.c,t:q.t};boatPaddleFx(q.id)}return false});
   if(b){const st=t<b.t0?0:t<b.t0+b.T?1:t<b.goAt?2:t<b.end?3:4;
     if(st!==b.st){b.st=st;if(st===1||st===2)beep(st===2?560:460,.08,'square',.07);if(st===3){beep(150,.18,'sine',.35);beep(820,.2,'square',.08)}}
-    if(st===4&&!b.done&&t>b.end+220){b.done=true;evalBoat(b)}}
+    if(st===4&&!b.done&&t>b.end+220+netLag()){b.done=true;evalBoat(b)}}
   if(t-BOAT.lastPush>600)boatPush();
   if(BOAT.endAt&&t>=BOAT.endAt)endBoat();
 }
@@ -2491,7 +2523,7 @@ function swanQueueBots(k){
     SW.bq.push({id,n,c,t:Math.round(tt)})})});
 }
 function swanSeatFx(pid,k){const i=swanIdx(pid);if(i<0)return;const B=SW.boats[i];if(!B)return;const j=SW.P[i].order.indexOf(pid);B.seat[j]=1}
-const swEvalAt=k=>SW.t0+k*SW.T+(swKind(k,SW.qc).t==='a'?SW.T*1.4:SW.W)+260;
+const swEvalAt=k=>SW.t0+k*SW.T+(swKind(k,SW.qc).t==='a'?SW.T*1.4:SW.W)+260+netLag();
 function swanTick(t){
   if(!isSwan()||!NET)return;
   if(SW.state==='count'){const k=Math.ceil((SW.startAt-t)/1000);if(k!==SW.ck&&k>0&&k<=3){SW.ck=k;jbanner(String(k),'');beep(660,.12,'square',.08)}
