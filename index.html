@@ -1822,7 +1822,7 @@ function jumpPhi(t){
   if(t<r.tB){if(r.fake){if(t<r.t0+600)return{phi:.02*(t-r.t0)/600,r};return{phi:.02+.48*(t-r.t0-600)/(r.h1-600),r}}return{phi:.5*(t-r.t0)/r.h1,r}}
   return{phi:.5+.5*Math.min(1,(t-r.tB)/r.h2),r};
 }
-function kidJump(id,at){const s=sprites[id];if(!s||s.trip||s.jy>0.02)return;
+function kidJump(id,at){const s=sprites[id];if(!s)return;if(s.trip){if(s.trip<.3||J.state!=='play')return;s.trip=0}if(s.jy>0.02)return;
   // 訊號晚到多少，就直接從那一刻的高度開始跳，空中弧線才會對準學生真正按下的時間
   const lag=at?clamp((NET.now()-at)/1000,0,.6):0;if(lag>=.48)return;
   s.jv=6.6-26*lag;s.jy=Math.max(.001,6.6*lag-13*lag*lag);beep(620,.06,'sine',.05)}
@@ -1848,7 +1848,9 @@ function evalRev(r){
   }
   J.lastCut=r.tB+half+250;J.micT=J.micT.filter(p=>p>J.lastCut);delete J.ans[r.n-3];
   const tol=S.jin==='mic'?1:S.jtol;res.ok=good;res.size=size;res.pass=size>0&&good/size>=tol-1e-9;
-  for(const id in sprites){J.stT[id]=1.6;const s=J.st[id];if(s&&s!=='ok'&&s!=='okblue'&&sprites[id])sprites[id].trip=.001}
+  {const tn=NET.now(),nx=J.plan.concat(J.pend||[]).filter(x=>x.tB>tn+300).sort((a,b)=>a.tB-b.tB)[0];
+   const len=nx?clamp((nx.tB-tn-250)/1000,.6,1.6):1.6;
+   for(const id in sprites){J.stT[id]=1.6;const s=J.st[id];if(s&&s!=='ok'&&s!=='okblue'&&sprites[id]){sprites[id].trip=.001;sprites[id].tripLen=len}}}
   if(res.pass){J.combo++;res.combo=J.combo;beep(r.blue?1318:784,.18,'triangle',.1);if(!r.blue)beep(1047,.2,'triangle',.08);
     if(r.blue)jbanner(String(r.ord),'忍住了！');
     if(J.combo%6===0)jumpSpecial();
@@ -1918,10 +1920,10 @@ function jumpScene(dt,now){
   // 小學生跳躍
   for(const id in sprites){const s=sprites[id];
     if(s.jv||s.jy>0){s.jv-=26*dt;s.jy=Math.max(0,(s.jy||0)+s.jv*dt);if(s.jy<=0){s.jy=0;s.jv=0;s.landAt=now}}
-    if(s.trip>0){s.trip+=dt;if(s.trip>1.6&&J.state==='play')s.trip=0}
+    if(s.trip>0){s.trip+=dt;if(s.trip>(s.tripLen||1.6)&&J.state==='play')s.trip=0}
     let y=s.jy||0,rot=0;
     if(s.trip>0){y=s.jy||0}
-    s.sp.material.rotation=rot;s.sp.position.set(s.x,y,s.z);s.sh.position.set(s.x,.16,s.z);s.sh.scale.setScalar(1-Math.min(.5,y/3));setFrame(s,s.trip?(s.trip>1.6?29:fallFrame(s.trip)):y>.06?(s.jv>4?22:s.jv<-4?24:23):(now-(s.landAt||0)<170?25:k>.3?21:20));
+    s.sp.material.rotation=rot;s.sp.position.set(s.x,y,s.z);s.sh.position.set(s.x,.16,s.z);s.sh.scale.setScalar(1-Math.min(.5,y/3));setFrame(s,s.trip?(s.trip>(s.tripLen||1.6)?29:fallFrame(s.trip,s.tripLen||1.6)):y>.06?(s.jv>4?22:s.jv<-4?24:23):(now-(s.landAt||0)<170?25:k>.3?21:20));
     if(J.stT[id]>0)J.stT[id]-=dt;else if(!s.trip)J.st[id]='';
   }
 }
@@ -2928,7 +2930,7 @@ function jumpPress(){
   const b=ST.beat;if(!b||b.k!=='jump'||b.mic)return;const r=jumpTarget();if(!r||r.count||ST.jdone[r.n])return;
   const t=ST.net.now();ST.jdone[r.n]=true;ST.net.answer(ST.team,r.n,ST.pid,0,Math.round(t));
   try{navigator.vibrate&&navigator.vibrate(30)}catch(e){}
-  const d=t-r.tB;$('#sMsg').innerHTML=r.blue?'<b>哎呀！</b>藍繩時不能跳':d<-b.win/2?'<b>太早了！</b>繩子還在空中':'跳了！看看全班有沒有一起…';
+  const d=t-r.tB,w=b.win/2;$('#sMsg').innerHTML=r.blue?'<b>哎呀！</b>藍繩時不能跳':d<-w?'<b>太早了！</b>繩子還在空中':d>w?'<b>慢了一點！</b>繩子已經落地':Math.abs(d)<=w*.5?'<b>超準！</b>看看全班有沒有一起…':'<b>準！</b>看看全班有沒有一起…';
 }
 function jumpLoop(){
   const b=ST.beat;if(!b||b.k!=='jump')return;const t=ST.net.now(),r=jumpTarget(),el=$('#sCount'),btn=$('#jBtn');
