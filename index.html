@@ -2337,9 +2337,9 @@ function runScene(dt,now){
   buildRunWorld();
   const relay=relayMode(),live=G.phase!=='lobby'&&RUN.state!=='idle';
   const place=(s,x,z,face,mov,r,hop)=>{
-    const run=mov>.05&&!(r&&r.stun>0);const bob=run?Math.abs(Math.sin(now/1000*(6+mov*2.2)+s.ph))*.25:(hop?Math.abs(Math.sin(now/130+s.ph))*.18:0);
+    const run=mov>.05&&!(r&&r.stun>0);if(run){if(s.rp==null)s.rp=s.ph*3;s.rp+=Math.min(.1,dt)*1000/Math.max(55,95-mov*7)}/* 跑步步伐用累積相位，速度變化時不會亂跳格 */const bob=run?Math.abs(Math.sin(s.rp/8*Math.PI*2))*.08:(hop?Math.abs(Math.sin(now/130+s.ph))*.18:0);
     const down=r&&r.stun>0;let rot=run&&!down?-.12*face:0;
-    s.sp.material.rotation=rot;s.sp.scale.x=1.7;s.flip=face<0;s.sp.position.set(x,bob,z);setFrame(s,down?fallFrame(.9-r.stun,.9):run?6+(Math.floor(now/Math.max(40,85-mov*8)+s.ph*3)%8):(hop?23:20));s.sh.position.set(x,.16,z);s.x=x;s.z=z;s.jy=bob;s.ty=2.75;
+    s.sp.material.rotation=rot;s.sp.scale.x=1.7;s.flip=face<0;s.sp.position.set(x,bob,z);setFrame(s,down?fallFrame(.9-r.stun,.9):run?6+(Math.floor(s.rp)%8):(hop?23:20));s.sh.position.set(x,.16,z);s.x=x;s.z=z;s.jy=bob;s.ty=2.75;
     if(r&&r.boost>2&&Math.random()<dt*8)emit(x-face*.7,.3,z,['#ffe066','#ff9a2e'],1,1.5,1.5);
   };
   let fx=0,minX=1e9,maxX=-1e9;
