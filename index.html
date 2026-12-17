@@ -1014,7 +1014,8 @@ async function fireHost(cfg,idx){
     onPlayers(cb){r.child('players').on('value',s=>cb(s.val()||{}))},
     setBeat(tm,b){last['beat'+tm]=b||null;r.child('beat/'+tm).set(b||null);if(b&&b.n>2&&b.k!=='jump')r.child('ans/'+tm+(b.n-2)).remove()}  /* 跳繩：上一圈還在等判定，不能先刪（舊答案由 watchAns 清） */,
     onAnswers(tm,n,cb){if(aRef[tm])aRef[tm].off();aRef[tm]=r.child('ans/'+tm+n);aRef[tm].on('child_added',s=>cb(s.key,s.val()))},
-    watchAns(tm,n,cb){const k=tm+n;wRef[k]=r.child('ans/'+k);wRef[k].on('child_added',s=>cb(s.key,s.val()));
+    resetAns(){for(const k in wRef){wRef[k].off();delete wRef[k]}r.child('ans').remove()},
+    watchAns(tm,n,cb){const k=tm+n;if(wRef[k])wRef[k].off();wRef[k]=r.child('ans/'+k);wRef[k].on('child_added',s=>cb(s.key,s.val()));
       for(const key in wRef){if(key[0]===tm&&+key.slice(1)<n-4){wRef[key].off();r.child('ans/'+key).remove();delete wRef[key]}}},
     setResult(tm,x){r.child('result/'+tm).set(x||null)},
     onRun(cb){const f=s=>cb(s.key,s.val());r.child('run').on('child_added',f);r.child('run').on('child_changed',f)},
@@ -1061,7 +1062,7 @@ function localHost(code){
   return {kind:'local',touch(){},clearAnswers(){},now:()=>Date.now(),onPlayers(cb){pcb=cb;emit()},
     setBeat(tm,b){put('beat'+tm,{k:'beat',tm,v:b||null})},
     onAnswers(tm,n,cb){an[tm]=n;acb[tm]=cb},
-    watchAns(tm,n,cb){wcb[tm+n]=cb;for(const k in wcb)if(k[0]===tm&&+k.slice(1)<n-4)delete wcb[k]},
+    resetAns(){for(const k in wcb)delete wcb[k]},watchAns(tm,n,cb){wcb[tm+n]=cb;for(const k in wcb)if(k[0]===tm&&+k.slice(1)<n-4)delete wcb[k]},
     setResult(tm,x){put('result'+tm,{k:'result',tm,v:x||null})},
     onRun(cb){runcb=cb},clearRun(){},
     setState(x){put('state',{k:'state',v:x})}};
@@ -1246,7 +1247,7 @@ function clearBots(){G.bots={};rosterChanged()}
 
 /* ---------- 遊戲流程 ---------- */
 function startGame(){
-  psReset();
+  psReset();NET.resetAns&&NET.resetAns();/* 每一場開始都清掉上一場的答案 */
   if(isJump()){const r=startJump();if(G.phase==='play')bgm('game');return r}
   if(isRun())return startRun();
   if(isBoat())return isSwan()?startSwan():startBoat();
@@ -1912,7 +1913,7 @@ function watchJumpAns(n){
 }
 function startJump(){
   const ids=teamIds('A');if(!ids.length){toast('還沒有人加入（可以先加電腦隊員，或改用麥克風）');return}
-  ac();
+  ac();NET.resetAns&&NET.resetAns();/* 第二場重新從第 1 圈算，先清掉上一場的答案和監聽 */
   Object.assign(J,{bias:120,idle:{},words:S.jword==='1'?jumpWords():null,wi:0,state:'count',pend:[],plan:[],nRev:0,ord:0,cnt:0,combo:0,ans:{},bq:[],micT:[],lastCut:0,st:{},stT:{},speedLeft:0,speedQ:false,fakeQ:false,alt:0,lastRes:null,why:'',stats:{},frozen:null});
   for(const id in sprites){const s=sprites[id];s.jy=0;s.jv=0;s.trip=0}
   G.phase='play';$('#lobby').classList.add('off');$('#win').classList.remove('on');
@@ -2456,7 +2457,7 @@ function makeDragonBoat(c){
 /* ---------- 比賽流程 ---------- */
 function startBoat(){
   runAssign(false);if(RUN.G.length<1||!teamIds('A').length){toast('還沒有人加入（可以先加電腦隊員）');return}
-  BOAT.key='';buildBoatWorld();
+  BOAT.key='';buildBoatWorld();NET.resetAns&&NET.resetAns();
   const t=NET.now();Object.assign(BOAT,{state:'count',D:(BDIST[S.bdist]||BDIST.mid).d,n:0,ans:{},fin:[],startAt:t+3000,endAt:0,lastPush:0,bq:[],beat:null});
   BOAT.boats=RUN.G.map((g,i)=>({gi:i,z:4,x:0,v:0,vl:0,combo:0,last:null,fin:0,hits:0,stroke:0}));
   BOAT.camZ=0;G.phase='play';$('#lobby').classList.add('off');$('#win').classList.remove('on');
@@ -2513,9 +2514,9 @@ function boatTick(t){
 function boatPhysics(dt){
   if(BOAT.state!=='play')return;const t=NET.now();
   BOAT.boats.forEach((B,gi)=>{if(B.fin)return;
-    B.v*=Math.exp(-.42*dt);B.z-=B.v*dt;
-    B.vl+=boatCurrent(B.z)*dt*1.2;B.vl*=Math.exp(-.55*dt);B.x+=B.vl*dt;
-    if(Math.abs(B.x)>HW){B.x=Math.sign(B.x)*HW;B.vl=-B.vl*.45;B.v*=.45;B.hits++;const o=boatObj.boats[gi];if(o)bw(o.position.x+Math.sign(B.x)*.8,.4,o.position.z,['#ffffff','#bfe8ff'],10,3,3);beep(240,.12,'square',.06);SFX.crash(.45);fxShake(.18,240);if(t-(B.lastHitMsg||0)>2500){B.lastHitMsg=t;toast(`${RUN.G[gi].n}撞到浮標了！`)}}
+    B.v=Math.max(.7,B.v*Math.exp(-.42*dt));B.z-=B.v*dt;/* 最低也會慢慢往前漂，不會整艘卡死 */
+    B.vl+=boatCurrent(B.z)*dt*.45;B.vl*=Math.exp(-.55*dt);B.x+=B.vl*dt;
+    if(Math.abs(B.x)>HW){B.x=Math.sign(B.x)*HW;B.vl=-B.vl*.45;/* 被水流壓在浮標上時，1.8 秒內只扣一次速度 */if(t-(B.hitT||0)>1800){B.hitT=t;B.v*=.7;B.hits++;const o=boatObj.boats[gi];if(o)bw(o.position.x+Math.sign(B.x)*.8,.4,o.position.z,['#ffffff','#bfe8ff'],10,3,3);beep(240,.12,'square',.06);SFX.crash(.45);fxShake(.18,240);if(t-(B.lastHitMsg||0)>2500){B.lastHitMsg=t;toast(`${RUN.G[gi].n}撞到浮標了！`)}}}
     if(B.z<=-BOAT.D){B.fin=t;BOAT.fin.push(gi);const k=BOAT.fin.length;jbanner(`${RUN.G[gi].n} 第 ${k} 名！`,'');beep(k===1?1047:784,.3,'triangle',.1);confetti('A',k===1?50:20);if(k===1){SFX.fanfare();SFX.cheer(1.1);fxFlash('#ffffff',.55,500);fxPunch(.1);fxShake(.4,500)}else{SFX.cheer(.6);fxFlash('#fff6c8',.25,300)}
       if(k===BOAT.boats.length)BOAT.endAt=t+1500;else if(k===1)BOAT.endAt=t+15000}});
   if(!BOAT.endAt&&t-BOAT.startAt>240000)BOAT.endAt=t;
@@ -2665,7 +2666,7 @@ function speakQ(txt){
 }
 function startSwan(){
   swanPair(false);if(!SW.P.length){toast('還沒有人加入（可以先加電腦隊員）');return}
-  BOAT.key='';buildSwanWorld();
+  BOAT.key='';buildSwanWorld();NET.resetAns&&NET.resetAns();
   const t=NET.now(),T=SSPD[S.wspd]||580,startAt=t+3000,qc=S.wq==='0'?0:15;
   Object.assign(SW,{state:'count',D:(SDIST[S.wdist]||SDIST.mid).d,T,W:Math.round(clamp((S.win||500)*.5,170,T*.46)),startAt,t0:startAt+T,qc,qs:qc?Array.from({length:60},swanQ):[],qres:{},qlast:null,spoke:-1,ans:{},watched:-1,evald:-1,beeped:-1,fin:[],endAt:0,lastPush:0,bq:[],ck:0});
   SW.boats=SW.P.map(()=>({z:4,x:0,v:0,vl:0,combo:0,best:0,fin:0,hits:0,ok:0,tot:0,wrong:0,qok:0,qtot:0,seat:[0,0]}));
@@ -2892,7 +2893,7 @@ $('#sJoinBtn').onclick=async()=>{
   ST.net.join(ST.pid,name,ST.team,ST.ch);
   $('#student').className='view on '+ST.team;$('#sJoin').style.display='none';$('#sPlay').classList.add('on');
   $('#sWho').textContent=`${TEAMNAME[ST.team]}・${name}・房號 ${code}`;
-  ST.net.onBeat(ST.team,b=>{const prev=ST.beat;if(prev&&prev.k==='run')ST.lastRun=prev;if(prev&&prev.k==='boat')ST.lastBoat=prev;if(prev&&prev.k==='swan')ST.lastSwan=prev;ST.beat=b;if(b&&b.k==='swan'){renderSwan(prev);return}if(b&&b.k==='boat'){renderBoat(prev);return}if(b&&b.k==='run'){renderRun(prev);return}$('#student').style.background='';if(b&&b.k==='jump'){if(!prev||prev.k!=='jump')renderJump();return}ST.picked=-1;if(b)renderQ();else idle()});
+  ST.net.onBeat(ST.team,b=>{const prev=ST.beat;if(b&&(b.k==='jump'||b.k==='boat')&&(!prev||prev.k!==b.k||b.n<prev.n)){ST.jdone={};ST.bdone={}}/* 新的一場：清掉上一場按過的紀錄，不然第二場按不了 */if(prev&&prev.k==='run')ST.lastRun=prev;if(prev&&prev.k==='boat')ST.lastBoat=prev;if(prev&&prev.k==='swan')ST.lastSwan=prev;ST.beat=b;if(b&&b.k==='swan'){renderSwan(prev);return}if(b&&b.k==='boat'){renderBoat(prev);return}if(b&&b.k==='run'){renderRun(prev);return}$('#student').style.background='';if(b&&b.k==='jump'){if(!prev||prev.k!=='jump')renderJump();return}ST.picked=-1;if(b)renderQ();else idle()});
   ST.net.onResult(ST.team,r=>{if(r&&r.k==='boat')return showBoatRes(r);if(r)showRes(r)});
   ST.net.onClosed(()=>{ST.beat=null;idle();$('#sEndT').textContent='老師已結束遊戲';$('#sEndP').textContent='謝謝參加！下一場請重新掃 QR Code 加入。';$('#sEnd').classList.add('on')},()=>{$('#sEnd').classList.remove('on')});
   ST.net.onState(s=>{if(!s)return;if(typeof s.rope==='number')$('#sMk').style.left=(50+s.rope*.44)+'%';
